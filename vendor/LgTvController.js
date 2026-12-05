@@ -176,7 +176,8 @@ class LgTvController extends EventEmitter {
   setupLgtvInstance() {
     // create the lgtv instance
     this.lgtv = new LGTV({
-      url: this.url,
+      url: this.useSsl ? this.secureUrl : this.url,
+      getReconnectUrl: () => this.useSsl ? this.secureUrl : this.url,
       timeout: 5000,
       reconnect: this.reconnect,
       keyFile: this.keyFile
@@ -209,15 +210,19 @@ class LgTvController extends EventEmitter {
 
     this.lgtv.on('error', (error) => {
       this.logDeepDebug('Error - %s', error);
+      if (error.code === 'EREGISTRATION') {
+        this.logInfo(error.message);
+        return;
+      }
       if (error.code === 'ECONNRESET' && !this.useSsl && !this.forceSsl) {
         this.logDebug('Connection was reset! Possibly SSL is required!');
         this.logDebug('Trying again with ssl enabled...');
         this.useSsl = true;
         this.connect();
-      } else if (!this.forceSsl) {
+      } else if (!this.forceSsl && error.code !== 'ETIMEDOUT') {
         this.useSsl = false;
       }
-      // when forceSsl is set, keep useSsl = true and let the normal reconnect retry over wss
+      // Keep the selected protocol on timeouts and when SSL is forced.
     });
 
     this.lgtv.on('prompt', () => {
