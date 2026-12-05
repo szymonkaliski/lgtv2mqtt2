@@ -37,13 +37,26 @@ Config files follow the [XDG Base Directory](https://specifications.freedesktop.
 
 First, run `lgtv2mqtt2`.
 
-The tool creates a couple of paths under the `mqttBase` (below). Their values are writable (which updates the TV state), and they react to TV state changes (say from a TV remote) and update the values in MQTT:
+The tool publishes retained state under `mqttBase` and accepts non-retained commands on `/set` subtopics (and `/button`):
+
+State topics (retained, published by the bridge):
 
 - `/power` `["on" | "off"]`
 - `/screen` `["on" | "off"]`
 - `/volume` `0 - 100`
 - `/backlight` `0 - 100`
 - `/input` `com.webos.app.hdmi[N]`
+- `/lwt` `["Online" | "Offline"]`
+
+Command topics (publish without the retain flag, the bridge ignores retained replays on subscribe):
+
+- `/power/set` `["on" | "off"]`
+- `/screen/set` `["on" | "off"]`
+- `/volume/set` `0 - 100`
+- `/backlight/set` `0 - 100`
+- `/input/set` `com.webos.app.hdmi[N]`
+
+Only `/power/set` `on` wakes the TV. Commands sent while the TV is waking are queued and flushed in order (`input`, `volume`, `backlight`, `screen`, then `/button`) once the TV connects and finishes setup: stateful topics keep their latest value, and `/button` batches stay in FIFO order. Pending commands expire if the TV does not wake within 45 seconds or get cancelled if `/power/set` `off` arrives mid-wake. Commands sent while the TV is off are ignored, and the bridge re-publishes the current off state.
 
 `/button` is write-only. Each message presses one remote key, or several keys separated by spaces (for example `DOWN DOWN ENTER`), 600 ms apart. Key names come from `REMOTE_COMMANDS` in `vendor/LgTvController.js` (`UP`, `DOWN`, `LEFT`, `RIGHT`, `ENTER`, `BACK`, `HOME`, `EXIT`, ...). A message with an unknown key name presses nothing. The TV forwards the keys over HDMI-CEC to the active HDMI device. Publish button messages without the retain flag. The broker replays a retained message on every subscribe, and the bridge ignores these replays.
 

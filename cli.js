@@ -14,6 +14,7 @@ import Events from "./vendor/Events.js";
 import getConfig from "./get-config.js";
 import paths from "./paths.js";
 import { openPointerSocket } from "./pointer-socket.js";
+import { COMMAND_SUBSCRIPTIONS, createTvBridge } from "./tv-bridge.js";
 
 function migrateKeyfile() {
   const oldPath = path.join(homedir(), ".lgtv-keyfile");
@@ -63,7 +64,8 @@ const LGTV_CONFIG = getConfig(
   ".lgtv-config.json"
 );
 
-const statusTopic = LGTV_CONFIG.mqttBase + "/lwt";
+const topicPrefix = LGTV_CONFIG.mqttBase + "/";
+const statusTopic = topicPrefix + "lwt";
 
 const client = mqtt.connect({
   ...MQTT_CONFIG,
@@ -100,286 +102,8 @@ const lg = new LgTvController(
   }
 );
 
-lg.connect();
-
-const originalDisconnect = lg.disconnect.bind(lg);
-lg.disconnect = function () {
-  originalDisconnect();
-  lg.emit(Events.TV_TURNED_OFF, {});
-};
-
-const state = {};
-const config = {
-  power: {
-    onLgEvents: {
-      [Events.TV_TURNED_ON]: () => {
-        forcePublishMqtt("power", "on");
-        forcePublishMqtt("screen", "on");
-      },
-      [Events.TV_TURNED_OFF]: () => {
-        publishOffState();
-      },
-      [Events.PIXEL_REFRESHER_STARTED]: () => {
-        publishOffState();
-      },
-    },
-
-    onMqttMessage: (value) => {
-      if (value === "on") {
-        lg.turnOn();
-      }
-
-      if (value === "off") {
-        lg.turnOff();
-      }
-    },
-  },
-
-  volume: {
-    onLgEvents: {
-      [Events.AUDIO_STATUS_CHANGED]: (value) => {
-        publishMqttMessageIfDiffers("volume", `${value.volume}`);
-      },
-    },
-
-    onMqttMessage: (value) => {
-      if (!lg.isTvOn()) {
-        return;
-      }
-
-      lg.setVolumeLevel(parseInt(value));
-    },
-  },
-
-  backlight: {
-    onLgEvents: {
-      [Events.PICTURE_SETTINGS_CHANGED]: (value) => {
-        publishMqttMessageIfDiffers("backlight", `${value.backlight}`);
-      },
-    },
-
-    onMqttMessage: (value) => {
-      if (!lg.isTvOn()) {
-        return;
-      }
-
-      lg.setBacklight(parseInt(value));
-    },
-  },
-
-  screen: {
-    onLgEvents: {
-      [Events.SCREEN_STATE_CHANGED]: (value) => {
-        if (value.state === "Screen On" || value.processing === "Screen On") {
-          publishMqttMessageIfDiffers("screen", "on");
-        } else if (value.state === "Screen Off") {
-          publishMqttMessageIfDiffers("screen", "off");
-        }
-      },
-    },
-
-    onMqttMessage: (value) => {
-      if (!lg.isTvOn()) {
-        return;
-      }
-
-      if (value === "on") {
-        lg.turnOnTvScreen();
-      }
-
-      if (value === "off") {
-        lg.turnOffTvScreen();
-      }
-    },
-  },
-
-  input: {
-    onLgEvents: {
-      [Events.FOREGROUND_APP_CHANGED]: (value) => {
-        // not sure what else can come up here
-        if (value.appId.includes("hdmi")) {
-          publishMqttMessageIfDiffers("input", value.appId);
-        }
-      },
-    },
-
-    onMqttMessage: (value) => {
-      if (!lg.isTvOn()) {
-        return;
-      }
-
-      lg.launchApp(value);
-    },
-  },
-};
-
-// key names that sendRemoteInputSocketCommand in vendor/LgTvController.js
-// accepts (its REMOTE_COMMANDS list)
-const REMOTE_KEYS = [
-  "1",
-  "2",
-  "3",
-  "4",
-  "5",
-  "6",
-  "7",
-  "8",
-  "9",
-  "0",
-  "LIST",
-  "AD",
-  "DASH",
-  "MUTE",
-  "VOLUMEUP",
-  "VOLUMEDOWN",
-  "CHANNELUP",
-  "CHANNELDOWN",
-  "HOME",
-  "MENU",
-  "UP",
-  "DOWN",
-  "LEFT",
-  "RIGHT",
-  "CLICK",
-  "BACK",
-  "EXIT",
-  "PROGRAM",
-  "ENTER",
-  "INFO",
-  "RED",
-  "GREEN",
-  "YELLOW",
-  "BLUE",
-  "LIVE_ZOOM",
-  "CC",
-  "PLAY",
-  "PAUSE",
-  "REWIND",
-  "FASTFORWARD",
-  "POWER",
-  "FAVORITES",
-  "RECORD",
-  "FLASHBACK",
-  "QMENU",
-  "GOTOPREV",
-  "GOTONEXT",
-  "3D_MODE",
-  "SAP",
-  "ASPECT_RATIO",
-  "EJECT",
-  "MYAPPS",
-  "RECENT",
-  "BS",
-  "BS_NUM_1",
-  "BS_NUM_2",
-  "BS_NUM_3",
-  "BS_NUM_4",
-  "BS_NUM_5",
-  "BS_NUM_6",
-  "BS_NUM_7",
-  "BS_NUM_8",
-  "BS_NUM_9",
-  "BS_NUM_10",
-  "BS_NUM_11",
-  "BS_NUM_12",
-  "CS1",
-  "CS1_NUM_1",
-  "CS1_NUM_2",
-  "CS1_NUM_3",
-  "CS1_NUM_4",
-  "CS1_NUM_5",
-  "CS1_NUM_6",
-  "CS1_NUM_7",
-  "CS1_NUM_8",
-  "CS1_NUM_9",
-  "CS1_NUM_10",
-  "CS1_NUM_11",
-  "CS1_NUM_12",
-  "CS2",
-  "CS2_NUM_1",
-  "CS2_NUM_2",
-  "CS2_NUM_3",
-  "CS2_NUM_4",
-  "CS2_NUM_5",
-  "CS2_NUM_6",
-  "CS2_NUM_7",
-  "CS2_NUM_8",
-  "CS2_NUM_9",
-  "CS2_NUM_10",
-  "CS2_NUM_11",
-  "CS2_NUM_12",
-  "TER",
-  "TER_NUM_1",
-  "TER_NUM_2",
-  "TER_NUM_3",
-  "TER_NUM_4",
-  "TER_NUM_5",
-  "TER_NUM_6",
-  "TER_NUM_7",
-  "TER_NUM_8",
-  "TER_NUM_9",
-  "TER_NUM_10",
-  "TER_NUM_11",
-  "TER_NUM_12",
-  "3DIGIT_INPUT",
-  "BML_DATA",
-  "JAPAN_DISPLAY",
-  "TELETEXT",
-  "TEXTOPTION",
-  "MAGNIFIER_ZOOM",
-  "SCREEN_REMOT",
-];
-
 // the TV drops remote keys that arrive back to back
 const REMOTE_KEY_DELAY_MS = 600;
-
-// command topics act on every message and never publish state
-const commands = {
-  button: {
-    onMqttMessage: (value) => {
-      if (!lg.isTvOn()) {
-        console.log("tv is off, ignoring button message:", value);
-        return;
-      }
-
-      const keys = value.split(/\s+/).filter((key) => key !== "");
-
-      if (keys.length === 0) {
-        console.log("ignoring empty button message");
-        return;
-      }
-
-      const unknownKeys = keys.filter((key) => !REMOTE_KEYS.includes(key));
-
-      if (unknownKeys.length > 0) {
-        console.log("ignoring button message, unknown keys:", unknownKeys);
-        return;
-      }
-
-      pressRemoteKeys(keys);
-    },
-  },
-};
-
-function publishMqttMessageIfDiffers(topic, value) {
-  if (state[topic] !== value) {
-    forcePublishMqtt(topic, value);
-  }
-}
-
-function forcePublishMqtt(topic, value) {
-  client.publishAsync(LGTV_CONFIG.mqttBase + "/" + topic, value, {
-    retain: true,
-  });
-  state[topic] = value;
-}
-
-function publishOffState() {
-  forcePublishMqtt("power", "off");
-  forcePublishMqtt("backlight", "0");
-  forcePublishMqtt("volume", "0");
-  forcePublishMqtt("screen", "off");
-}
 
 // keys from all button messages go out one at a time, REMOTE_KEY_DELAY_MS apart
 let remoteKeyQueue = Promise.resolve();
@@ -402,63 +126,63 @@ function pressRemoteKeys(keys) {
     .catch((error) => console.error("sending remote keys failed:", error));
 }
 
-client.on("message", (topic, message, packet) => {
-  topic = topic.replace(LGTV_CONFIG.mqttBase + "/", "");
-  const mqttValue = message.toString();
-
-  if (commands[topic]) {
-    console.log("got mqtt command for topic:", topic, "with value:", mqttValue);
-
-    // the broker replays a retained message on every subscribe
-    if (packet.retain) {
-      console.log("ignoring retained command for topic:", topic);
-      return;
-    }
-
-    commands[topic].onMqttMessage(mqttValue);
-    return;
-  }
-
-  if (!config[topic]) {
-    console.log("no config for topic:", topic);
-    return;
-  }
-
-  console.log(
-    "got mqtt message for topic:",
-    topic,
-    "with value:",
-    mqttValue,
-    "current state value is:",
-    state[topic]
-  );
-
-  if (state[topic] !== mqttValue) {
-    config[topic].onMqttMessage(mqttValue);
-    state[topic] = mqttValue;
-  }
+const bridge = createTvBridge({
+  lg,
+  publish(topic, value) {
+    client.publishAsync(topicPrefix + topic, value, { retain: true });
+  },
+  pressRemoteKeys,
 });
 
-Object.values(config).forEach(({ onLgEvents = {} }) => {
-  Object.entries(onLgEvents).forEach(([event, handler]) => {
-    lg.on(event, (value) => {
-      console.log("got lg event:", event, "with value:", value);
-      handler(value);
-    });
+const originalDisconnect = lg.disconnect.bind(lg);
+lg.disconnect = function () {
+  originalDisconnect();
+  bridge.onDisconnected();
+};
+
+const lgEventHandlers = {
+  [Events.TV_TURNED_ON]: () => bridge.onTvTurnedOn(),
+  [Events.TV_TURNED_OFF]: () => bridge.onTvTurnedOff(),
+  [Events.PIXEL_REFRESHER_STARTED]: () => bridge.onPixelRefresherStarted(),
+  [Events.AUDIO_STATUS_CHANGED]: (value) => bridge.onAudioStatusChanged(value),
+  [Events.PICTURE_SETTINGS_CHANGED]: (value) =>
+    bridge.onPictureSettingsChanged(value),
+  [Events.SCREEN_STATE_CHANGED]: (value) => bridge.onScreenStateChanged(value),
+  [Events.FOREGROUND_APP_CHANGED]: (value) =>
+    bridge.onForegroundAppChanged(value),
+  [Events.SETUP_FINISHED]: () => {
+    console.log("setup finished!\nlist of external inputs:");
+    console.log(lg.getExternalInputList());
+    bridge.onSetupFinished();
+  },
+};
+
+Object.entries(lgEventHandlers).forEach(([event, handler]) => {
+  lg.on(event, (value) => {
+    console.log("got lg event:", event, "with value:", value);
+    handler(value);
   });
+});
+
+lg.connect();
+
+client.on("message", (topic, message, packet) => {
+  if (!topic.startsWith(topicPrefix)) {
+    console.log("ignoring message outside mqttBase:", topic);
+    return;
+  }
+
+  const subtopic = topic.slice(topicPrefix.length);
+  const mqttValue = message.toString();
+  bridge.onMqttCommand(subtopic, mqttValue, { retain: packet.retain });
 });
 
 client.on("connect", () => {
   client.publishAsync(statusTopic, "Online", { retain: true });
-  [...Object.keys(config), ...Object.keys(commands)].forEach((topic) => {
-    console.log("subscribing to topic:", topic);
-    client.subscribe(LGTV_CONFIG.mqttBase + "/" + topic);
+  COMMAND_SUBSCRIPTIONS.forEach((subtopic) => {
+    console.log("subscribing to topic:", subtopic);
+    client.subscribe(topicPrefix + subtopic);
   });
-});
-
-lg.on(Events.SETUP_FINISHED, () => {
-  console.log("setup finished!\nlist of external inputs:");
-  console.log(lg.getExternalInputList());
 });
 
 const SCREENSHOT_FETCH_TIMEOUT_MS = 5000;
@@ -496,7 +220,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  if (!lg.isTvOn()) {
+  if (!bridge.isReady()) {
     res.writeHead(503, { "content-type": "text/plain" }).end("tv is off\n");
     return;
   }
